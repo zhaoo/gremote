@@ -48,7 +48,8 @@ class CompanionCapabilities {
       'readState',
       'writeState',
       'uploadFilm',
-      'captureEvidence'
+      'captureEvidence',
+      if ((wire['capabilities'] as Map).containsKey('live')) 'live',
     ]) {
       if ((wire['capabilities'] as Map)[key] is! bool) {
         throw const FormatException('伴侣能力类型无效');
@@ -86,7 +87,7 @@ class CompanionCapabilities {
           .keys
           .any((k) => !(contract['parameters'] as Map).containsKey(k)) ||
       _unknown(wireMap(wire['capabilities']),
-          {'readState', 'writeState', 'uploadFilm', 'captureEvidence'});
+          {'readState', 'writeState', 'uploadFilm', 'captureEvidence', 'live'});
   bool compatibleWith(String catalog, String renderer) =>
       wire['protocol'] == contract['protocol'] &&
       const ['GR III', 'GR IIIx'].contains(wire['model']) &&

@@ -3,6 +3,34 @@ import 'package:gremote/camera/companion/extensions_protocol.dart';
 import 'extensions_controller_test.dart' show extCaps, extSnapshot;
 
 void main() {
+  test('R28 fields require negotiated service and legal native values', () {
+    final caps = extCaps(assistContractHash);
+    for (final field in (caps['fields'] as List).cast<Map<String, dynamic>>()) {
+      field['supported'] = true;
+    }
+    final parsed = ExtensionCapabilities.fromJson(caps);
+    expect(parsed.accepts('dngFilter', 2), isFalse);
+    expect(parsed.accepts('shootingAssist', 3), isTrue);
+    expect(parsed.accepts('filmAdjustments', 8), isFalse);
+    expect(parsed.accepts('filmAdjustments', 1 << 20), isFalse);
+    expect(
+        extensionWriteSupported(
+            photoRecipeExtensionContractHash, 'dngFilter', 1),
+        isFalse);
+    expect(
+        extensionWriteSupported(assistContractHash, 'filmTexture', 1), isTrue);
+    for (int i = 0; i < 5; i++) {
+      for (int v = -4; v <= 4; v++) {
+        final a =
+            const FilmAdjustments(0).withBalance(-14, 14).withSlider(i, v);
+        expect(parsed.accepts('filmAdjustments', a.word), isTrue);
+        expect((a.gm, a.ba, a.slider(i)), (-14, 14, v));
+        expect(a.inherit().slider(i), v);
+        expect(a.inherit().independent, isFalse);
+        expect(a.withBalance(0, 0).independent, isTrue);
+      }
+    }
+  });
   test('last pre-torn contract preserves all vignette settings', () {
     final caps = extCaps()..['contractHash'] = vignetteExtensionContractHash;
     caps['fields'] = (caps['fields'] as List)
@@ -42,7 +70,8 @@ void main() {
     for (final hash in supportedExtensionContractHashes.where((h) =>
         h != extensionContractHash &&
         h != whiteBalanceExtensionContractHash &&
-        h != photoRecipeExtensionContractHash)) {
+        h != photoRecipeExtensionContractHash &&
+        h != assistContractHash)) {
       expect(extensionValueSupported(hash, 'tornSession', 1), isFalse);
     }
   });

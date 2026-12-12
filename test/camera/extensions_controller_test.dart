@@ -19,9 +19,11 @@ Map<String, dynamic> extCaps([String contract = extensionContractHash]) => {
       'contractHash': contract,
       'fields': [
         for (final e in extensionFields.entries)
-          if (contract == photoRecipeExtensionContractHash ||
-              (!whiteBalanceExtensionKeys.contains(e.key) &&
-                  e.key != 'filmTexture'))
+          if (contract == assistContractHash ||
+              (!assistKeys.contains(e.key) &&
+                  (contract == photoRecipeExtensionContractHash ||
+                      (!whiteBalanceExtensionKeys.contains(e.key) &&
+                          e.key != 'filmTexture'))))
             {
               'key': e.key,
               'min': e.value.min,

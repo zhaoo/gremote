@@ -1,5 +1,23 @@
 [
   {
+    "version": "1.2.16",
+    "build": 53,
+    "date": "2026-12-12",
+    "platform": "Android · 正式签名",
+    "title": "在手机上调整每一卷。",
+    "changes": [
+      "配合 GR III 2.10 的 M10V R28，控制弱光对焦优化、电量显示和全局 DNG 滤镜。",
+      "调节本卷高低调、对比度、饱和度、锐度、清晰度和白平衡偏移，支持手动拍摄配方保存、应用及撤销。",
+      "修复相机能力识别可能导致胶卷库只读的问题。Live 动态照片仍不可用。"
+    ],
+    "evidence": "GR III 2.10 R28 用户真机验收通过。826 项 Flutter 测试通过，5 项跳过。70 项 Android 单元测试通过。",
+    "url": "https://github.com/zhaoo/gremote/releases/tag/v1.2.16",
+    "download": "https://github.com/zhaoo/gremote/releases/download/v1.2.16/gremote-1.2.16-android-arm64.apk",
+    "checksums": "https://github.com/zhaoo/gremote/releases/download/v1.2.16/SHA256SUMS.txt",
+    "sha256": "021e1aa91ddaef70506e08cd9a947a7a13ae331330835b6b3c04543b305fa6a9",
+    "bytes": 30152842
+  },
+  {
     "version": "1.2.15",
     "build": 52,
     "date": "2026-11-23",

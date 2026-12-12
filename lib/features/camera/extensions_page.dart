@@ -101,6 +101,9 @@ class _CameraExtensionsState extends ConsumerState<CameraExtensions> {
                 child: const Text('核对当前设置')),
           ),
         const SizedBox(height: 8),
+        if (available &&
+            controller.snapshot?.contractHash == assistContractHash)
+          ..._assist(controller),
         for (final group in _groups.entries) ...[
           ListTile(
             key: ValueKey('extension-group-${group.key}'),
@@ -201,6 +204,140 @@ class _CameraExtensionsState extends ConsumerState<CameraExtensions> {
       controller.snapshot?.values[key] != null &&
       !((key == 'quickSwitchA' || key == 'quickSwitchB') &&
           controller.snapshot?.values['quickSwitch'] == 1);
+
+  List<Widget> _assist(CameraExtensionsController controller) {
+    final snapshot = controller.snapshot!;
+    final mode = snapshot.values['shootingAssist'];
+    final word = snapshot.values['filmAdjustments'];
+    final film = snapshot.activeFilmId;
+    final tuning = word == null ? null : FilmAdjustments(word);
+    return [
+      for (final item in [(1, '弱光对焦优化'), (2, '电量百分比')])
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(item.$2),
+          subtitle: Text(mode == null ? '机身暂不可用' : '仅本次开机有效，重启后默认开启'),
+          value: mode != null && mode & item.$1 != 0,
+          onChanged: mode != null && _editable(controller, 'shootingAssist')
+              ? (on) => _submit(controller, 'shootingAssist',
+                  on ? mode | item.$1 : mode & ~item.$1,
+                  revision: snapshot.revision)
+              : null,
+        ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('DNG 滤镜'),
+        subtitle: Text(snapshot.values.containsKey('dngFilter')
+            ? '全局保存，关闭后 DNG 保留原厂处理，JPEG 仍应用滤镜'
+            : '无法确认机身设置，请检查存储卡后重新读取'),
+        value: snapshot.values['dngFilter'] == 1,
+        onChanged: _editable(controller, 'dngFilter')
+            ? (on) => _submit(controller, 'dngFilter', on ? 1 : 0,
+                revision: snapshot.revision)
+            : null,
+      ),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('本卷调色与白平衡'),
+        subtitle: Text(tuning == null
+            ? '请先在机身选择可调节的胶卷，再重新读取'
+            : tuning.independent
+                ? '胶卷 #$film · 独立白平衡 G/M ${tuning.gm}，B/A ${tuning.ba}'
+                : '胶卷 #$film · 继承机身白平衡'),
+        trailing: const Icon(Icons.tune),
+        onTap: tuning != null && _editable(controller, 'filmAdjustments')
+            ? () => _editFilm(controller, snapshot, tuning)
+            : null,
+      ),
+      const Divider(),
+    ];
+  }
+
+  Future<void> _editFilm(CameraExtensionsController controller,
+      ExtensionSnapshot snapshot, FilmAdjustments original) async {
+    final id = snapshot.activeFilmId!;
+    final mono =
+        const {75, 291, 314, 315, 328}.contains(id) || id >= 299 && id <= 305;
+    var draft = original;
+    var gm = draft.independent
+        ? draft.gm
+        : 14 - (snapshot.values['wbGreenMagenta'] ?? 14);
+    var ba = draft.independent
+        ? draft.ba
+        : 14 - (snapshot.values['wbBlueAmber'] ?? 14);
+    final confirmed = await _showConfirmationDialog(
+        builder: (dialog) => StatefulBuilder(builder: (context, redraw) {
+              Widget slider(String name, int value, int limit,
+                      ValueChanged<int> change) =>
+                  Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('$name  ${value > 0 ? "+" : ""}$value'),
+                        Slider(
+                            min: -limit.toDouble(),
+                            max: limit.toDouble(),
+                            divisions: limit * 2,
+                            label: '$value',
+                            value: value.toDouble(),
+                            onChanged: (v) => redraw(() => change(v.round()))),
+                      ]);
+              return AlertDialog(
+                title: Text('调整胶卷 #$id'),
+                content: SizedBox(
+                    width: 340,
+                    child: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        for (var i = 0; i < 5; i++)
+                          if (!mono || i != 2)
+                            slider(
+                                FilmAdjustments.labels[i],
+                                draft.slider(i),
+                                4,
+                                (value) => draft = draft.withSlider(i, value)),
+                        SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('本卷独立白平衡'),
+                            subtitle: Text(draft.independent
+                                ? '使用下方最终偏移，不叠加机身偏移'
+                                : '继承机身白平衡'),
+                            value: draft.independent,
+                            onChanged: (on) => redraw(() => draft = on
+                                ? draft.withBalance(gm, ba)
+                                : draft.inherit())),
+                        if (draft.independent) ...[
+                          slider('绿／洋红 G/M', gm, 14,
+                              (v) => draft = draft.withBalance(gm = v, ba)),
+                          slider('蓝／琥珀 B/A', ba, 14,
+                              (v) => draft = draft.withBalance(gm, ba = v)),
+                          TextButton(
+                              onPressed: () => redraw(() =>
+                                  draft = draft.withBalance(gm = 0, ba = 0)),
+                              child: const Text('独立偏移归零')),
+                        ],
+                      ]),
+                    )),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialog, false),
+                      child: const Text('取消')),
+                  FilledButton(
+                      onPressed: draft.word == original.word
+                          ? null
+                          : () => Navigator.pop(dialog, true),
+                      child: const Text('保存到本卷')),
+                ],
+              );
+            }));
+    if (!mounted || confirmed != true) return;
+    if (controller.snapshot?.revision != snapshot.revision ||
+        controller != ref.read(cameraExtensionsControllerProvider)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('机身状态已变化，请重新读取后调整')));
+      return;
+    }
+    await _submit(controller, 'filmAdjustments', draft.word,
+        revision: snapshot.revision);
+  }
 
   Widget _field(CameraExtensionsController? controller, String key,
       ExtensionField field) {

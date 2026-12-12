@@ -90,7 +90,8 @@ class _ShootingRecipesPageState extends ConsumerState<ShootingRecipesPage> {
   }
 
   Future<void> _writeEffects(Map<String, int> target, Map<String, int> allowed,
-      bool Function() sameSession) async {
+      bool Function() sameSession,
+      {String? expectedRevision}) async {
     for (final key in recipeEffectKeys) {
       final value = target[key];
       if (value == null) continue;
@@ -103,6 +104,7 @@ class _ShootingRecipesPageState extends ConsumerState<ShootingRecipesPage> {
       if (!sameSession() ||
           !extensions.canWrite ||
           snapshot == null ||
+          (expectedRevision != null && snapshot.revision != expectedRevision) ||
           !snapshot.supported.contains(key)) {
         throw StateError('当前机身无法应用配方效果');
       }
@@ -190,6 +192,14 @@ class _ShootingRecipesPageState extends ConsumerState<ShootingRecipesPage> {
     final snapshot = await _refresh(sync);
     final effects = await _readEffects();
     if (!mounted) return;
+    if (effects.containsKey('filmAdjustments')) {
+      final check = await _refresh(sync);
+      if (check.bootId != snapshot.bootId ||
+          check.revision != snapshot.revision ||
+          check.activeSlot != snapshot.activeSlot) {
+        throw StateError('胶卷已变化，请重新保存');
+      }
+    }
     await _store.save(_snapshot(snapshot, name, effects));
     if (mounted) {
       setState(() {
@@ -251,6 +261,9 @@ class _ShootingRecipesPageState extends ConsumerState<ShootingRecipesPage> {
                       for (final MapEntry(:key, :value)
                           in recipe.effects.entries)
                         if (original.effects[key] != value &&
+                            key == 'filmAdjustments')
+                          const Text('恢复本卷调色与白平衡偏移')
+                        else if (original.effects[key] != value &&
                             key != 'filmTexture')
                           Text(
                               '${extensionFields[key]!.label}：${extensionFields[key]!.choices?[value] ?? value}'),
@@ -310,6 +323,8 @@ class _ShootingRecipesPageState extends ConsumerState<ShootingRecipesPage> {
     final otherEffects = Map.of(recipe.effects)
       ..removeWhere((key, _) => whiteBalanceExtensionKeys.contains(key));
     final texture = otherEffects.remove('filmTexture');
+    final adjustments = otherEffects.remove('filmAdjustments');
+    int? previousAdjustments;
     int? previousTexture;
     bool sameFilm(Map<String, Object?> current, Map<String, Object?> wanted) {
       if (texture == null) {
@@ -368,6 +383,19 @@ class _ShootingRecipesPageState extends ConsumerState<ShootingRecipesPage> {
         }
         await _writeEffects(previous, wb, sameSession);
       }
+      if (previousAdjustments case final prior?) {
+        if (fresh.activeSlot != slot ||
+            (effects['filmAdjustments'] != adjustments &&
+                effects['filmAdjustments'] != prior)) {
+          throw StateError('本卷调色已变化，请核对机身');
+        }
+        await _writeEffects({'filmAdjustments': prior},
+            {'filmAdjustments': adjustments!}, sameSession,
+            expectedRevision: ref
+                .read(cameraExtensionsControllerProvider)!
+                .snapshot!
+                .revision);
+      }
       if (previousTexture case final prior?) {
         if (fresh.activeSlot != slot ||
             (effects['filmTexture'] != texture &&
@@ -409,6 +437,18 @@ class _ShootingRecipesPageState extends ConsumerState<ShootingRecipesPage> {
             restoreTextureSeparately: texture != null) ||
         !sameSession()) {
       throw StateError('胶卷状态待核对');
+    }
+    if (adjustments != null) {
+      final target = await _readEffects();
+      final tuning = ref.read(cameraExtensionsControllerProvider)?.snapshot;
+      previousAdjustments = target['filmAdjustments'];
+      if (previousAdjustments == null ||
+          tuning == null ||
+          tuning.activeFilmId != recipe.film['filmId']) {
+        throw StateError('本卷调色不可用，请核对机身');
+      }
+      await _writeEffects({'filmAdjustments': adjustments}, target, sameSession,
+          expectedRevision: tuning.revision);
     }
     if (texture != null) {
       final activeEffects = await _readEffects();

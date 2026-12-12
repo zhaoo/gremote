@@ -7,6 +7,7 @@ import '../../film/model/film_recipe.dart'
     show FilmRecipe, canonicalJson, filmContract;
 
 import '../companion/companion_protocol.dart';
+import '../companion/extensions_protocol.dart' show FilmAdjustments;
 import '../companion/camera_film_catalog.dart';
 import '../capture/capture_tracker.dart';
 import '../http/camera_files.dart';
@@ -27,6 +28,7 @@ const recipeKeys = [
 ];
 const exposureRecipeKeys = {'av', 'tv', 'sv', 'xv'};
 const recipeEffectKeys = [
+  'filmAdjustments',
   'filmTexture',
   'wbGreenMagenta',
   'wbBlueAmber',
@@ -285,7 +287,8 @@ class ShootingRecipe {
         (film['filmId'] as int) <= 0 ||
         film['parameters'] is! Map ||
         !settings.keys.every(recipeKeys.contains) ||
-        !effects.keys.every(recipeEffectKeys.contains)) {
+        !effects.keys.every(recipeEffectKeys.contains) ||
+        !FilmAdjustments(effects['filmAdjustments'] ?? 0).valid) {
       throw const FormatException('拍摄配方无效');
     }
   }

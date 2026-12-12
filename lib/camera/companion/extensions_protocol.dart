@@ -12,6 +12,7 @@ const vignetteExtensionContractHash =
 const legacyExtensionContractHash =
     '9df047418574e23fd399a0c59491aecc9ea212dbf119a79ff29532aec6493628';
 const supportedExtensionContractHashes = {
+  assistContractHash,
   photoRecipeExtensionContractHash,
   whiteBalanceExtensionContractHash,
   extensionContractHash,
@@ -21,10 +22,12 @@ const supportedExtensionContractHashes = {
 };
 const whiteBalanceExtensionKeys = {'wbGreenMagenta', 'wbBlueAmber', 'wbKelvin'};
 const _whiteBalanceContracts = {
+  assistContractHash,
   whiteBalanceExtensionContractHash,
   photoRecipeExtensionContractHash,
 };
 const _tornContracts = {
+  assistContractHash,
   photoRecipeExtensionContractHash,
   extensionContractHash,
   whiteBalanceExtensionContractHash
@@ -72,6 +75,10 @@ const _tones = {
   21: '胶卷槽 10'
 };
 const extensionFields = <String, ExtensionField>{
+  'filmAdjustments': ExtensionField('本卷调色与白平衡', '本卷', 0, 0x7fffffff),
+  'dngFilter':
+      ExtensionField('DNG 滤镜', '拍摄辅助', 0, 1, choices: {0: '关闭', 1: '开启'}),
+  'shootingAssist': ExtensionField('拍摄辅助', '拍摄辅助', 0, 3, runtime: true),
   'filmTexture': ExtensionField('逐卷颗粒、漏光与柔光', '胶卷', 0, 6143),
   'wbGreenMagenta': ExtensionField('绿／洋红', '白平衡', 0, 28, runtime: true),
   'wbBlueAmber': ExtensionField('蓝／琥珀', '白平衡', 0, 28, runtime: true),
@@ -153,7 +160,9 @@ bool extensionValueSupported(String contract, String key, Object? value) =>
     (_vignetteContracts.contains(contract) || !key.startsWith('vignette')) &&
     (_whiteBalanceContracts.contains(contract) ||
         !whiteBalanceExtensionKeys.contains(key)) &&
-    (key != 'filmTexture' || contract == photoRecipeExtensionContractHash) &&
+    (!assistKeys.contains(key) || contract == assistContractHash) &&
+    (key != 'filmAdjustments' || FilmAdjustments(value as int).valid) &&
+    (key != 'filmTexture' || _textureContracts.contains(contract)) &&
     !(contract == legacyExtensionContractHash &&
         (key == 'imprint' || key == 'leakPosition' && (value as int) > 2));
 
@@ -189,8 +198,8 @@ class ExtensionCapabilities {
               !key.startsWith('vignette')) &&
           (_whiteBalanceContracts.contains(contractHash) ||
               !whiteBalanceExtensionKeys.contains(key)) &&
-          (key != 'filmTexture' ||
-              contractHash == photoRecipeExtensionContractHash) &&
+          (!assistKeys.contains(key) || contractHash == assistContractHash) &&
+          (key != 'filmTexture' || _textureContracts.contains(contractHash)) &&
           seen.add(key) &&
           expected != null &&
           field['min'] == expected.min &&
@@ -210,7 +219,8 @@ class ExtensionCapabilities {
             (_vignetteContracts.contains(contractHash) ? 0 : 2) -
             (_tornContracts.contains(contractHash) ? 0 : 1) -
             (_whiteBalanceContracts.contains(contractHash) ? 0 : 3) -
-            (contractHash == photoRecipeExtensionContractHash ? 0 : 1));
+            (_textureContracts.contains(contractHash) ? 0 : 1) -
+            (contractHash == assistContractHash ? 0 : assistKeys.length));
     this.supported = Set.unmodifiable(supported);
   }
   late final Set<String> supported;
@@ -242,8 +252,17 @@ class ExtensionSnapshot {
       _need(extensionValueSupported(contractHash, e.key, e.value));
       values[e.key] = e.value as int;
     }
+    if (contractHash == assistContractHash) {
+      final id = v['activeFilmId'];
+      _need(id is int &&
+          id >= 0 &&
+          id <= 65535 &&
+          (id > 0) == supported.contains('filmAdjustments'));
+      activeFilmId = id as int;
+    }
     this.values = Map.unmodifiable(values);
   }
+  int? activeFilmId;
   late final String instanceId, buildId, bootId, revision;
   late final String contractHash;
   late final bool busy;
@@ -278,4 +297,45 @@ abstract interface class CompanionExtensionsApi {
   Future<ExtensionSnapshot> extensionState();
   Future<ExtensionReceipt> submitExtension(Map<String, Object?> operation);
   Future<ExtensionReceipt> extensionOperation(String requestId);
+}
+
+const assistContractHash =
+    '4c01575d15f3acd79f46080cc9f6d12e86ba22e6800410253e7a0787cdd15911';
+const assistKeys = {'filmAdjustments', 'dngFilter', 'shootingAssist'};
+const _textureContracts = {
+  photoRecipeExtensionContractHash,
+  assistContractHash
+};
+
+/// The body stores five biased native slider indices, then optional final
+/// GM/BA indices. Inheritance is distinct from an explicit centered pad.
+class FilmAdjustments {
+  const FilmAdjustments(this.word);
+  final int word;
+  static const labels = ['高低调', '对比度', '饱和度', '锐度', '清晰度'];
+  int slider(int i) => (((word >> (4 * i)) & 15) ^ 4) - 4;
+  bool get independent => (word & (1 << 30)) != 0;
+  int get gm => 14 - ((word >> 20) & 31);
+  int get ba => 14 - ((word >> 25) & 31);
+  bool get valid =>
+      word >= 0 &&
+      word <= 0x7fffffff &&
+      (independent ? gm >= -14 && ba >= -14 : word >> 20 == 0) &&
+      List.generate(5, slider).every((v) => v <= 4);
+  FilmAdjustments withSlider(int i, int v) {
+    RangeError.checkValidIndex(i, labels);
+    RangeError.checkValueInInterval(v, -4, 4);
+    return FilmAdjustments(
+        (word & ~(15 << (4 * i))) | (((v + 4) ^ 4) << (4 * i)));
+  }
+
+  FilmAdjustments inherit() => FilmAdjustments(word & 0xfffff);
+  FilmAdjustments withBalance(int green, int blue) {
+    RangeError.checkValueInInterval(green, -14, 14);
+    RangeError.checkValueInInterval(blue, -14, 14);
+    return FilmAdjustments((word & 0xfffff) |
+        (1 << 30) |
+        ((14 - green) << 20) |
+        ((14 - blue) << 25));
+  }
 }

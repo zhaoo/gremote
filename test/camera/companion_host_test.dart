@@ -6,11 +6,12 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:gremote/storage/gremote_database.dart';
 import 'package:gremote/film/store/sync_repository.dart';
-import 'package:gremote/film/model/film_recipe.dart';
 import 'package:gremote/camera/companion/companion_sync_controller.dart';
 import 'package:gremote/camera/companion/sync_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gremote/camera/companion/companion_client.dart';
+import 'package:gremote/camera/companion/camera_film_catalog.dart';
+import 'package:gremote/camera/companion/extensions_protocol.dart';
 import 'package:gremote/camera/companion/companion_protocol.dart';
 import 'package:gremote/camera/companion/companion_transport.dart';
 import 'package:gremote/camera/companion/pairing_store.dart';
@@ -70,6 +71,10 @@ void main() {
       'real C HTTP: authenticated state, resumed upload, verified data then one journal install',
       () async {
     final python = Platform.environment['M10V_PYTHON'] ?? 'python3';
+    final catalog = CameraFilmCatalog.fromJson(jsonDecode(
+        File('assets/films/camera-profiles/leica-gr3-catalog.json')
+            .readAsStringSync()));
+    final r28 = Platform.environment['M10V_R28_HOST'] == '1';
     final wrapper = await Process.start(
         python,
         [
@@ -78,8 +83,10 @@ void main() {
           r'''
 import os,subprocess,sys
 from tests.test_companion_server import Server
+if os.getenv('M10V_R28_HOST')=='1':
+ Server.extra_flags=['-DM10V_R28=1']
 Server.setUpClass()
-env=dict(os.environ,M10V_TEST_UPLOAD='1')
+env=dict(os.environ,M10V_TEST_UPLOAD='1',M10V_TEST_CURRENT='1')
 p=subprocess.Popen([str(Server.exe)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 try:
  line=p.stdout.readline()
@@ -91,7 +98,11 @@ finally:
  Server.tearDownClass()
 '''
         ],
-        workingDirectory: root);
+        workingDirectory: root,
+        environment: {
+          'M10V_TEST_CATALOG_HASH': catalog.hash,
+          'M10V_TEST_RENDERER_HASH': catalog.rendererHash
+        });
     final diagnostics = StringBuffer();
     wrapper.stderr.transform(utf8.decoder).listen(diagnostics.write);
     final port = int.parse(await wrapper.stdout
@@ -103,12 +114,42 @@ finally:
     try {
       final client = CompanionClient(
           transport: wire,
+          contract: cameraContract,
           pairingStore: _Keys(),
           identity: const PairingIdentity(
               instanceId: '01010101010101010101010101010101',
               keyId: 'fixture-key'));
       final caps = await client.capabilities();
       expect(caps.supports('uploadFilm'), isTrue);
+      expect(caps.compatibleWith(catalog.hash, catalog.rendererHash), isTrue);
+      if (r28) {
+        final features = await client.extensionCapabilities();
+        expect(features.contractHash, assistContractHash);
+        expect(features.supported.length, 32);
+        for (final pair in [
+          ('filmAdjustments', 0x5ce00002),
+          ('dngFilter', 1),
+          ('shootingAssist', 3)
+        ]) {
+          final state = await client.extensionState();
+          expect(state.activeFilmId, 34);
+          final id = (pair.$1.length.toRadixString(16).padLeft(2, '0')) * 16;
+          var response = await client.submitExtension({
+            'requestId': id,
+            'baseRevision': state.revision,
+            'bootId': state.bootId,
+            'contractHash': features.contractHash,
+            'field': pair.$1,
+            'value': pair.$2
+          });
+          for (var n = 0; n < 6 && response.status != 'committed'; n++) {
+            response = await client.extensionOperation(id);
+          }
+          expect(response.status, 'committed');
+          expect(response.snapshot!.values[pair.$1], pair.$2);
+          expect((await client.extensionState()).values[pair.$1], pair.$2);
+        }
+      }
       final before = await client.state();
       final recordResult = await Process.run(
           'node',
@@ -178,13 +219,14 @@ finally:
       final sync = CompanionSyncController(
           api: client,
           repository: SyncRepository(db),
+          cameraCatalog: catalog,
           catalogHash: caps.catalogHash,
           rendererHash: caps.rendererHash,
           wait: () async {});
       try {
         final current = await client.state();
         final original = current.recipeAt(0);
-        final target = FilmRecipe.fromJson({
+        final target = CameraFilmRecipe.fromJson({
           ...original.toJson(),
           'parameters': {...original.parameters, 'grain': 2}
         });
@@ -194,7 +236,7 @@ finally:
         expect(sync.state.operationStatus, SyncOperationStatus.synced);
         expect(sync.state.snapshot!.wire['journalSequence'], 2);
         wire.dropNextOperation = true;
-        final next = FilmRecipe.fromJson({
+        final next = CameraFilmRecipe.fromJson({
           ...target.toJson(),
           'parameters': {...target.parameters, 'grain': 3}
         });

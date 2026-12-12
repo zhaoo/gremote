@@ -39,6 +39,14 @@ class AllExtensionsFake extends ExtensionFake {
     'focalSlot': 0,
     'aspect': 0,
   };
+  int? activeFilm;
+  Map<String, dynamic> get header => {
+        ...extSnapshot(revision: revision),
+        if (activeFilm != null) ...{
+          'activeFilmId': activeFilm,
+          'contractHash': assistContractHash
+        }
+      };
   bool busy = false;
   String revision = '04';
   final operations = <Map<String, Object?>>[];
@@ -47,7 +55,8 @@ class AllExtensionsFake extends ExtensionFake {
   final excludedSnapshot = <String>{};
   @override
   Future<ExtensionCapabilities> extensionCapabilities() async {
-    final caps = extCaps();
+    final caps = extCaps(
+        activeFilm == null ? extensionContractHash : assistContractHash);
     for (final field in caps['fields'] as List) {
       field['supported'] = !excludedCapabilities.contains(field['key']);
     }
@@ -58,7 +67,7 @@ class AllExtensionsFake extends ExtensionFake {
   Future<ExtensionSnapshot> extensionState() async {
     if (submissions > 0) await readbackReady?.future;
     return ExtensionSnapshot.fromJson({
-      ...extSnapshot(revision: revision),
+      ...header,
       'busy': busy,
       'supported': settings.keys
           .where((key) => !excludedSnapshot.contains(key))
@@ -82,7 +91,7 @@ class AllExtensionsFake extends ExtensionFake {
       'bootId': bootId,
       'status': 'committed',
       'snapshot': {
-        ...extSnapshot(revision: revision),
+        ...header,
         'busy': busy,
         'supported': settings.keys.toList(),
         'values': settings
@@ -121,6 +130,42 @@ CameraExtensionsController makeController(ExtensionFake api,
         onPending: (_) {});
 
 void main() {
+  testWidgets(
+      'R28 changes only selected switches and saves independent neutral once',
+      (tester) async {
+    final api = AllExtensionsFake()..activeFilm = 34;
+    api.settings
+        .addAll({'filmAdjustments': 0, 'dngFilter': 0, 'shootingAssist': 3});
+    await pumpExtensions(tester, makeController(api));
+    for (final name in ['弱光对焦优化', '电量百分比', 'DNG 滤镜', '本卷调色与白平衡']) {
+      await tester.tap(find.text(name));
+      await tester.pumpAndSettle();
+    }
+    expect(api.operations.map((op) => op['value']), [2, 0, 1]);
+    expect(find.textContaining('饱和度'), findsOneWidget);
+    await tester.ensureVisible(find.text('本卷独立白平衡'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本卷独立白平衡'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存到本卷'));
+    await tester.pumpAndSettle();
+    expect(api.operations.last['field'], 'filmAdjustments');
+    expect(api.operations.last['value'], 0x5ce00000);
+    expect(api.submissions, 4);
+  });
+  testWidgets('R28 mono omits saturation and cancel performs no writes',
+      (tester) async {
+    final api = AllExtensionsFake()..activeFilm = 75;
+    api.settings
+        .addAll({'filmAdjustments': 0, 'dngFilter': 1, 'shootingAssist': 2});
+    await pumpExtensions(tester, makeController(api));
+    await tester.tap(find.text('本卷调色与白平衡'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('饱和度'), findsNothing);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(api.submissions, 0);
+  });
   testWidgets('effects groups both switches and preserves torn protocol states',
       (tester) async {
     final api = AllExtensionsFake();
